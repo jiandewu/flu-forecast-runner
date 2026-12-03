@@ -20,6 +20,8 @@ When the config sets "ed_model": "obshyb", the ED rows come from DMAPRIME-ObsHYB
 (automation/flusight_ed.py): the file written by this week's MetroCast run (branch runs-metrocast;
 runs-metrocast-shadow for --no-upload). Until 21:00 ET a submission waits for it (exit 2, like
 'no new data yet'); later, or without it, HYB's ED forecast is submitted with a warning.
+With the config's "ed_bridge" the admissions forecasts of the locations whose ED came from that file are
+blended with the ED bridge (automation/ed_bridge.py); without the file the admissions forecast is the model's.
 
 The submission file is then checked against the hub's rules (automation/check_submission.py)
 before it is uploaded; a file that fails is not uploaded. Each run is appended to
@@ -46,7 +48,7 @@ from datetime import date, datetime
 from dmaprime import forecast
 from dmaprime.hubs import flusight as hub
 from dmaprime.utils.env import load_env_file
-from automation import flusight_ed
+from automation import ed_bridge, flusight_ed
 from automation.check_submission import check
 from automation.github_pr import open_pull_request
 from automation.github_upload import file_exists, push_file_to_github, sync_fork
@@ -92,6 +94,15 @@ def upload_forecast(local_path, branch):
 def ed_model():
     with open(forecast.config_path(hub.NAME, 'pooled_hyb')) as f:
         return json.load(f).get('ed_model', 'hyb')
+
+
+def ed_bridge_config():
+    """The config's "ed_bridge" (admissions blended with the ED bridge where ED is ObsHYB's), checked, or None."""
+    with open(forecast.config_path(hub.NAME, 'pooled_hyb')) as f:
+        cfg = json.load(f).get('ed_bridge')
+    if cfg is not None:
+        ed_bridge.check_config(cfg, hub.HORIZONS)
+    return cfg
 
 
 def preflight(args, forecast_args):
@@ -153,6 +164,7 @@ def submit(args, forecast_args, summary):
     if args.upload_only:
         path = args.upload_only
     else:
+        bridge = ed_bridge_config() if ed_model() == 'obshyb' else None   # checked before the forecast
         # One file with every location and both targets
         sys.argv = [sys.argv[0]] + forecast_args
         path = forecast.main()
@@ -161,8 +173,10 @@ def submit(args, forecast_args, summary):
             ed, commit = getattr(args, 'ed', None) or flusight_ed.fetch(os.path.basename(path)[:10], ed_branch)
             if ed is None:
                 summary.append(f'WARNING: ED from HYB: no {flusight_ed.ED_FILE} from the MetroCast run ({ed_branch})')
+                if bridge:
+                    summary.append('WARNING: admissions not bridged (no ObsHYB ED): the model forecast is submitted')
             else:
-                flusight_ed.use_obshyb_ed(path, ed, commit, summary, ed_branch)
+                flusight_ed.use_obshyb_ed(path, ed, commit, summary, ed_branch, bridge=bridge)
     summary.append(f'File: {path}')
 
     # The submission window only matters for a real submission

@@ -8,6 +8,9 @@ The FluSight weekly run replaces the ED rows of the HYB file with them, location
 (hub.submission_frame, as for HYB's own rows). A location keeps HYB's forecast when the file has
 no forecast for it from the same week, or its last observed value differs from FluSight's data.
 The file used is copied into the FluSight run record (obshyb_ed.csv) and listed in run.json.
+With the config's "ed_bridge" (automation/ed_bridge.py), the admissions forecast of every location whose ED
+was replaced is then blended with the ED bridge (ObsHYB ED x admissions / ED ratio); without the file
+nothing is bridged and the admissions forecast stays the model's.
 
     python -m automation.flusight_ed <submission file> <obshyb_ed.csv> [<data dir>]   # apply a saved file
 """
@@ -25,10 +28,13 @@ import pandas as pd
 
 from dmaprime.hubs import flusight as hub
 from dmaprime.models.base import Forecast
+from automation import ed_bridge
 
 ED_TARGET = 'wk inc flu prop ed visits'
+HOSP_TARGET = 'wk inc flu hosp'
 ED_FILE = 'flusight_ed.csv'
 RECORD_FILE = 'obshyb_ed.csv'
+MODEL_ADMISSIONS_FILE = 'admissions_model.csv'   # the model's admissions rows before the ED bridge
 RUNS_BRANCH = 'runs-metrocast'          # shadow runs (--no-upload) read SHADOW_BRANCH
 SHADOW_BRANCH = 'runs-metrocast-shadow'
 WAIT_UNTIL_ET = 21      # a submission waits for the file until 21:00 ET, then goes ahead with HYB's ED
@@ -64,6 +70,30 @@ def slug(name):
     return name.lower().replace(' ', '-')
 
 
+def _state_of(data_dir):
+    locs = pd.read_csv(os.path.join(data_dir or hub.DATA_DIR, 'locations.csv'), dtype=str)
+    return {code: 'us' if code == 'US' else slug(name) for code, name in zip(locs['location'], locs['location_name'])}
+
+
+def _quantiles(g):
+    """One location's rows of the ED file -> (H, Q) quantiles."""
+    v = g.pivot_table(index='horizon', columns='quantile', values='value').sort_index()
+    return np.sort(v.to_numpy(), axis=1)
+
+
+def _data(target, data_dir, last):
+    df = pd.read_csv(os.path.join(data_dir or hub.DATA_DIR, hub.TARGETS[target]['file']),
+                     dtype={'location': str}, parse_dates=['date'])
+    return df.pivot_table(index='date', columns='location', values='value').sort_index().loc[:last]
+
+
+def _write(df, columns, path):
+    order = {t: i for i, t in enumerate(hub.TARGETS)}
+    df = df.sort_values(['target', 'location', 'horizon', 'output_type_id'],
+                        key=lambda s: s.map(order) if s.name == 'target' else s, kind='stable')
+    df[columns].to_csv(path, index=False)
+
+
 def apply(path, ed, data_dir=None):
     """Replace the ED rows of the submission at path with ObsHYB's where it can (in place).
     Returns (locations replaced, {location: reason} of the ED locations kept from HYB)."""
@@ -73,8 +103,7 @@ def apply(path, ed, data_dir=None):
     ed = ed[pd.to_datetime(ed['last_date']) == last]
     if len(ed) and not np.allclose(np.sort(ed['quantile'].unique()), hub.QUANTILES):
         raise ValueError(f'{ED_FILE} has quantile levels {sorted(ed["quantile"].unique())}')
-    locs = pd.read_csv(os.path.join(data_dir or hub.DATA_DIR, 'locations.csv'), dtype=str)
-    state_of = {code: 'us' if code == 'US' else slug(name) for code, name in zip(locs['location'], locs['location_name'])}
+    state_of = _state_of(data_dir)
     data = pd.read_csv(os.path.join(data_dir or hub.DATA_DIR, hub.TARGETS[ED_TARGET]['file']),
                        dtype={'location': str}, parse_dates=['date'])
     observed = data[data['date'] == last].set_index('location')['value']
@@ -89,8 +118,7 @@ def apply(path, ed, data_dir=None):
         if not np.isfinite(theirs) or abs(ours - theirs) > max(ABS_TOL, REL_TOL * theirs):
             kept[loc] = f'last value {ours:.5f} (NSSP) vs {theirs:.5f} (FluSight data)'
             continue
-        v = g.pivot_table(index='horizon', columns='quantile', values='value').sort_index()
-        values.append(np.sort(v.to_numpy(), axis=1))
+        values.append(_quantiles(g))
         replaced.append(loc)
     if replaced:
         fc = Forecast(target=ED_TARGET, last_date=last, locations=replaced, output_type=hub.OUTPUT_TYPE,
@@ -98,11 +126,38 @@ def apply(path, ed, data_dir=None):
         new = hub.submission_frame(fc, hub.populations(data_dir))
         old = (df['target'] == ED_TARGET) & df['location'].isin(replaced)
         df = pd.concat([df[~old], new], ignore_index=True)
-        order = {t: i for i, t in enumerate(hub.TARGETS)}
-        df = df.sort_values(['target', 'location', 'horizon', 'output_type_id'],
-                            key=lambda s: s.map(order) if s.name == 'target' else s, kind='stable')
-        df[columns].to_csv(path, index=False)
+        _write(df, columns, path)
     return replaced, kept
+
+
+def bridge_admissions(path, ed, locations, cfg, data_dir=None):
+    """Blend the admissions rows of the submission at path with the ED bridge for the given locations
+    (those whose ED rows came from ed), in place. Returns (locations bridged, {location: reason} skipped)."""
+    weights, weeks, method = ed_bridge.check_config(cfg, hub.HORIZONS)
+    df = pd.read_csv(path, dtype={'location': str})
+    columns = list(df.columns)
+    last = pd.Timestamp(df['reference_date'].iloc[0]) - pd.Timedelta(weeks=1)
+    ed = ed[pd.to_datetime(ed['last_date']) == last]
+    state_of = _state_of(data_dir)
+    r = ed_bridge.ratio(_data(HOSP_TARGET, data_dir, last), _data(ED_TARGET, data_dir, last), weeks)
+    hosp = df[df['target'] == HOSP_TARGET]
+    bridged, skipped, model, bridge = [], {}, [], []
+    for loc in sorted(set(locations) & set(hosp['location'])):
+        if not np.isfinite(r.get(loc, np.nan)):
+            skipped[loc] = f'no admissions / ED ratio over the last {weeks} weeks'
+            continue
+        v = hosp[hosp['location'] == loc].pivot_table(index='horizon', columns='output_type_id', values='value').sort_index()
+        model.append(np.sort(v.to_numpy(dtype=float), axis=1))
+        bridge.append(_quantiles(ed[ed['state'] == state_of[loc]]) * r[loc])
+        bridged.append(loc)
+    if bridged:
+        values = ed_bridge.blend(np.stack(model), np.stack(bridge), weights, method, hub.QUANTILES)
+        fc = Forecast(target=HOSP_TARGET, last_date=last, locations=bridged, output_type=hub.OUTPUT_TYPE,
+                      output_type_ids=hub.QUANTILES, values=values)
+        new = hub.submission_frame(fc, hub.populations(data_dir))
+        old = (df['target'] == HOSP_TARGET) & df['location'].isin(bridged)
+        _write(pd.concat([df[~old], new], ignore_index=True), columns, path)
+    return bridged, skipped
 
 
 def sha256(path):
@@ -110,10 +165,16 @@ def sha256(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
-def use_obshyb_ed(path, ed, commit, summary, branch=RUNS_BRANCH):
-    """Apply ed to the recorded submission at path; copy it into the run record and update run.json."""
+def use_obshyb_ed(path, ed, commit, summary, branch=RUNS_BRANCH, bridge=None):
+    """Apply ed to the recorded submission at path (and, with bridge, the config's "ed_bridge", blend
+    the admissions forecasts of those locations with the ED bridge); copy it into the run record and
+    update run.json."""
     replaced, kept = apply(path, ed)
     run_dir = os.path.dirname(path)
+    if bridge:
+        df = pd.read_csv(path, dtype={'location': str})
+        df[df['target'] == HOSP_TARGET].to_csv(os.path.join(run_dir, MODEL_ADMISSIONS_FILE), index=False)
+    bridged, skipped = bridge_admissions(path, ed, replaced, bridge) if bridge else ([], {})
     ed.to_csv(os.path.join(run_dir, RECORD_FILE), index=False)
     run_json = os.path.join(run_dir, 'run.json')
     if os.path.exists(run_json):
@@ -122,12 +183,22 @@ def use_obshyb_ed(path, ed, commit, summary, branch=RUNS_BRANCH):
         record['submission']['sha256'] = sha256(path)
         record['ed_obshyb'] = {'file': RECORD_FILE, 'sha256': sha256(os.path.join(run_dir, RECORD_FILE)),
                                'branch': branch, 'commit': commit, 'replaced': replaced, 'kept': kept}
+        if bridge:
+            record['ed_bridge'] = {'config': bridge, 'bridged': bridged, 'skipped': skipped,
+                                   'model_file': MODEL_ADMISSIONS_FILE,
+                                   'model_sha256': sha256(os.path.join(run_dir, MODEL_ADMISSIONS_FILE))}
         with open(run_json, 'w', encoding='utf-8') as f:
             json.dump(record, f, indent=2)
     summary.append(f'ED: DMAPRIME-ObsHYB for {len(replaced)} locations ({branch}@{(commit or "")[:7]})')
     if kept:
         summary.append(f'WARNING: ED kept from HYB for {len(kept)} locations: '
                        + '; '.join(f'{k} ({v})' for k, v in kept.items()))
+    if bridge:
+        summary.append(f'Admissions: ED bridge for {len(bridged)} locations (weight {bridge["weight"]}, '
+                       f'{bridge.get("method", "quantile")}, {bridge.get("weeks", 2)} weeks)')
+        if skipped:
+            summary.append(f'WARNING: admissions not bridged for {len(skipped)} locations: '
+                           + '; '.join(f'{k} ({v})' for k, v in skipped.items()))
 
 
 def main():

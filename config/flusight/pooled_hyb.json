@@ -1,6 +1,6 @@
 {
   "model_id": "DMAPRIME-HYB",
-  "model_version": "3.3",
+  "model_version": "3.4",
   "seeds": [
     0,
     1,
@@ -58,5 +58,15 @@
       "newyear": 0.03
     }
   },
-  "_comment": "model_version: the hub metadata model_version for this model; calibration: spread multipliers around the median for horizons 0-3, per target; refit: retrain on all windows after early stopping; ed_model: \"obshyb\" submits the ED target from the DMAPRIME-ObsHYB networks (the Flu MetroCast model) instead of this model, except where they have no forecast; \"hyb\" or absent: this model; val: early stopping per target, \"recent\" (default, the last 8 anchor weeks) or \"last_season\" (the previous season's October-May), a list trains every seed with each and averages them; pool: per target, a second set of networks (its own level_gap, val and seeds) averaged over its seeds and combined with the main forecast as a linear pool (mixture), with the second's weight per horizon 0-3, before the calibration factors widen it; level_gap \"nat\" adds the national standardized level and the location's level minus it as inputs; holiday_shift: per target, an upward shift on the model's z scale (log1p(value * scale)) of forecasts whose target week contains Christmas (\"christmas\") or New Year's Day (\"newyear\"); absent: none"
+  "ed_bridge": {
+    "weight": [
+      0.25,
+      0.25,
+      0.25,
+      0.25
+    ],
+    "weeks": 2,
+    "method": "quantile"
+  },
+  "_comment": "model_version: the hub metadata model_version for this model; calibration: spread multipliers around the median for horizons 0-3, per target; refit: retrain on all windows after early stopping; ed_model: \"obshyb\" submits the ED target from the DMAPRIME-ObsHYB networks (the Flu MetroCast model) instead of this model, except where they have no forecast; \"hyb\" or absent: this model; val: early stopping per target, \"recent\" (default, the last 8 anchor weeks) or \"last_season\" (the previous season's October-May), a list trains every seed with each and averages them; pool: per target, a second set of networks (its own level_gap, val and seeds) averaged over its seeds and combined with the main forecast as a linear pool (mixture), with the second's weight per horizon 0-3, before the calibration factors widen it; level_gap \"nat\" adds the national standardized level and the location's level minus it as inputs; holiday_shift: per target, an upward shift on the model's z scale (log1p(value * scale)) of forecasts whose target week contains Christmas (\"christmas\") or New Year's Day (\"newyear\"); absent: none; ed_bridge: with ed_model \"obshyb\", the admissions forecast of each location whose ED forecast came from the DMAPRIME-ObsHYB file is blended with an ED bridge (that ED forecast times the geometric mean of admissions / ED over the last \"weeks\" weeks), with the bridge's weight per horizon 0-3, \"quantile\" (weighted quantile average) or \"pool\" (linear pool); absent, or no ObsHYB file that week: the model's admissions forecast"
 }

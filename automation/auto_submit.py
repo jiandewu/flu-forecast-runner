@@ -97,7 +97,7 @@ def ed_model():
 
 
 def ed_bridge_config():
-    """The config's "ed_bridge" (admissions blended with the ED bridge where ED is ObsHYB's), checked, or None."""
+    """The config's "ed_bridge" (admissions blended with the ED bridge where ED came from the MetroCast run's file), checked, or None."""
     with open(forecast.config_path(hub.NAME, 'pooled_hyb')) as f:
         cfg = json.load(f).get('ed_bridge')
     if cfg is not None:
@@ -174,7 +174,7 @@ def submit(args, forecast_args, summary):
             if ed is None:
                 summary.append(f'WARNING: ED from HYB: no {flusight_ed.ED_FILE} from the MetroCast run ({ed_branch})')
                 if bridge:
-                    summary.append('WARNING: admissions not bridged (no ObsHYB ED): the model forecast is submitted')
+                    summary.append('WARNING: admissions not bridged (no ED file): the model forecast is submitted')
             else:
                 flusight_ed.use_obshyb_ed(path, ed, commit, summary, ed_branch, bridge=bridge)
     summary.append(f'File: {path}')

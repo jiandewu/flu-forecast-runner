@@ -1,13 +1,13 @@
 """ED bridge for FluSight hospital admissions (used by automation/flusight_ed.py when the config sets "ed_bridge").
 
-Bridge forecast of a location: its ObsHYB ED quantiles (proportions, the ones submitted for the ED
+Bridge forecast of a location: the ED quantiles from the MetroCast run's file (proportions, the ones submitted for the ED
 target) times r, the geometric mean of admissions / ED over the last `weeks` weeks of the FluSight
 data (both positive). The admissions forecast becomes a blend of the model's quantiles and the
 bridge's, with the bridge's weight per horizon 0-3:
     "quantile": weighted average of the quantiles (sorted);
     "pool":     linear pool (mixture) of the two distributions (pooled_hyb.linear_pool).
-Only locations whose ED rows were replaced by ObsHYB are bridged; the others, and every location in a
-week without the ObsHYB file, keep the model's admissions forecast unchanged.
+Only locations whose ED rows were replaced from that file are bridged; the others, and every location in a
+week without the file, keep the model's admissions forecast unchanged.
 
 Config (config/flusight/pooled_hyb.json, optional):
     "ed_bridge": {"weight": [w0, w1, w2, w3], "weeks": 2, "method": "quantile"}

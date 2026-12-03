@@ -9,7 +9,7 @@ The FluSight weekly run replaces the ED rows of the HYB file with them, location
 no forecast for it from the same week, or its last observed value differs from FluSight's data.
 The file used is copied into the FluSight run record (obshyb_ed.csv) and listed in run.json.
 With the config's "ed_bridge" (automation/ed_bridge.py), the admissions forecast of every location whose ED
-was replaced is then blended with the ED bridge (ObsHYB ED x admissions / ED ratio); without the file
+was replaced is then blended with the ED bridge (that ED forecast x admissions / ED ratio); without the file
 nothing is bridged and the admissions forecast stays the model's.
 
     python -m automation.flusight_ed <submission file> <obshyb_ed.csv> [<data dir>]   # apply a saved file

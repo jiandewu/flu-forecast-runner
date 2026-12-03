@@ -202,9 +202,21 @@ def use_obshyb_ed(path, ed, commit, summary, branch=RUNS_BRANCH, bridge=None):
 
 
 def main():
+    """python -m automation.flusight_ed <submission> <obshyb_ed.csv> [data dir]: apply a recorded ED file to a
+    reproduced submission and, when the run.json next to the ED file records "ed_bridge", the same bridge."""
     path, ed_path = sys.argv[1:3]
-    replaced, kept = apply(path, pd.read_csv(ed_path), sys.argv[3] if len(sys.argv) > 3 else None)
+    data_dir = sys.argv[3] if len(sys.argv) > 3 else None
+    ed = pd.read_csv(ed_path)
+    replaced, kept = apply(path, ed, data_dir)
     print(f'ED replaced for {len(replaced)} locations; kept from HYB: {kept}')
+    run_json = os.path.join(os.path.dirname(ed_path), 'run.json')
+    cfg = None
+    if os.path.exists(run_json):
+        with open(run_json) as f:
+            cfg = (json.load(f).get('ed_bridge') or {}).get('config')
+    if cfg:
+        bridged, skipped = bridge_admissions(path, ed, replaced, cfg, data_dir)
+        print(f'admissions bridged for {len(bridged)} locations ({cfg}); skipped: {skipped}')
 
 
 if __name__ == '__main__':

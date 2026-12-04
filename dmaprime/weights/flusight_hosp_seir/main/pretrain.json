@@ -1,0 +1,86 @@
+{
+  "worlds": 20,
+  "val_worlds": 2,
+  "sim_seed": 0,
+  "target": "wk inc flu hosp",
+  "level_gap": null,
+  "prior": {
+    "reff": [
+      1.1,
+      1.5
+    ],
+    "s0": [
+      0.45,
+      0.85
+    ],
+    "s0_loc_sd": 0.1,
+    "r0_loc_sd": 0.05,
+    "forcing_amp": [
+      0.1,
+      0.35
+    ],
+    "forcing_peak_doy": [
+      -65,
+      0
+    ],
+    "coupling": [
+      0.005,
+      0.08
+    ],
+    "import": [
+      5e-08,
+      1e-06
+    ],
+    "rw_nat_sd": 0.03,
+    "rw_loc_sd": 0.04,
+    "second_delay_weeks": [
+      3,
+      14
+    ],
+    "second_reff": [
+      1.1,
+      1.45
+    ],
+    "ihr": [
+      0.0008,
+      0.0022
+    ],
+    "ihr_loc_sd": 0.3,
+    "ihr_drift_sd": 0.04,
+    "nb_size": [
+      12,
+      100
+    ],
+    "bg_hosp": [
+      5e-07,
+      3e-06
+    ],
+    "ed_rate": [
+      0.004,
+      0.011
+    ],
+    "ed_loc_sd": 0.3,
+    "ed_drift_sd": 0.04,
+    "ed_noise_sd": [
+      0.06,
+      0.18
+    ],
+    "bg_ed": [
+      0.0004,
+      0.0015
+    ],
+    "visits_per_capita": 0.0075,
+    "visits_winter": [
+      0.03,
+      0.1
+    ]
+  },
+  "hosp_delay": [
+    5.0,
+    2.5
+  ],
+  "ed_delay": [
+    3.0,
+    2.0
+  ]
+}

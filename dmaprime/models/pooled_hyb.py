@@ -35,6 +35,8 @@ National from pretrained networks (config 'national_init', per target, optional)
 forecast (main networks and pool) is trained a second time with every network started from the
 pretrained init of its seed ('main' and 'pool' directories), and only the national location's
 forecast is taken from that second run; every other location is the first run's, unchanged.
+With {'median': dirs, 'interval': dirs} two such runs are made: the national median comes from the
+first and the spread around it (each quantile minus the median, on z) from the second.
 
 Hub-specific settings (targets, quantile levels, horizons, national location) come from the
 `hub` module passed in; see dmaprime/hubs/__init__.py.
@@ -455,13 +457,15 @@ def forecast(hub, panel, target, config, verbose=True):
              'pool': {target: {'weight': [per horizon], 'seeds': [...], 'val': mode or [modes],
                                'level_gap': 'nat' or null}},
              'holiday_shift': {target: {'christmas': z shift, 'newyear': z shift}},
-             'national_init': {target: {'main': dir, 'pool': dir}} (all optional)}.
+             'national_init': {target: {'main': dir, 'pool': dir}
+                               or {'median': {'main', 'pool'}, 'interval': {'main', 'pool'}}} (all optional)}.
     With a list of early-stopping modes, every seed is trained once per mode and all forecasts
     (z-change quantiles) are averaged. With a pool for the target, a second set of networks is
     trained with the pool's settings and averaged the same way, and the two distributions are
     combined by linear_pool with the pool's weight per horizon; the calibration factors then widen
     the pooled forecast. With national_init for the target, the national row is replaced (before the
-    holiday shift and the calibration) by the same forecast from networks started from those inits.
+    holiday shift and the calibration) by the same forecast from networks started from those inits
+    (with 'median' and 'interval': the first run's median plus the second run's spread around its median).
     """
     origin = panel.latest_origin(target)
     modes = config.get('val', {}).get(target, 'recent')
@@ -493,16 +497,25 @@ def forecast(hub, panel, target, config, verbose=True):
     keys, deltas = pooled_deltas({})
     national = config.get('national_init', {}).get(target)
     if national:
-        if not national.get('main') or (pool and not national.get('pool')):
-            raise ValueError(f"{target}: national_init needs 'main' (and 'pool' with a pool) directories")
-        nat_keys, nat_deltas = pooled_deltas(national)
-        if not nat_keys.equals(keys):
-            raise RuntimeError(f'{target}: the pretrained networks produced different locations')
+        parts = (national['median'], national['interval']) if 'median' in national else (national,)
+        for dirs in parts:
+            if not dirs.get('main') or (pool and not dirs.get('pool')):
+                raise ValueError(f"{target}: national_init needs 'main' (and 'pool' with a pool) directories")
         row = np.flatnonzero(keys['location'].to_numpy() == hub.NATIONAL)
         if len(row) != 1:
             raise RuntimeError(f'{target}: no national forecast to replace')
+        runs = []
+        for dirs in parts:
+            nat_keys, nat_deltas = pooled_deltas(dirs)
+            if not nat_keys.equals(keys):
+                raise RuntimeError(f'{target}: the pretrained networks produced different locations')
+            runs.append(nat_deltas[row])
         deltas = deltas.copy()
-        deltas[row] = nat_deltas[row]
+        if len(runs) == 1:
+            deltas[row] = runs[0]
+        else:
+            m = hub.MEDIAN_IDX
+            deltas[row] = runs[0][:, :, m:m + 1] + (runs[1] - runs[1][:, :, m:m + 1])
     shift = holiday.shifts(config, target, panel.dates[origin], hub.HORIZONS)
     deltas = holiday.apply(deltas, shift)
     widen = config['calibration'][target]
@@ -511,8 +524,11 @@ def forecast(hub, panel, target, config, verbose=True):
         pool_note = (f", pooled with {pool.get('level_gap')} {pool_modes} seeds {pool['seeds']} weight {weights}"
                      if pool else '')
         shift_note = f', {holiday.describe(shift)}' if shift is not None else ''
-        shift_note += (f", national from pretrained networks ({national['main']}, {national.get('pool')})"
-                       if national else '')
+        if national:
+            shift_note += (f", national median from pretrained networks ({national['median']['main']}, "
+                           f"{national['median'].get('pool')}), its spread from ({national['interval']['main']}, "
+                           f"{national['interval'].get('pool')})" if 'median' in national else
+                           f", national from pretrained networks ({national['main']}, {national.get('pool')})")
         print(f'{target}: data through {panel.dates[origin]:%Y-%m-%d}, {len(keys)} locations, '
               f'early stopping {modes}{pool_note}, widen {widen}{shift_note}')
     return Forecast(target=target, last_date=panel.dates[origin], locations=list(keys['location']),

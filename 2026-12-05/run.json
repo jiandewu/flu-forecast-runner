@@ -1,17 +1,17 @@
 {
-  "created_at": "2026-12-04T15:47:53+00:00",
+  "created_at": "2026-12-04T16:42:49+00:00",
   "hub": "flusight",
   "model": "pooled_hyb",
   "reference_date": "2026-12-05",
   "submission": {
     "file": "2026-12-05-DMAPRIME-HYB.csv",
-    "sha256": "fdd93815998ce5bf19ea2a370d8d3e90a402933cde11799f2fa50a5e48c9da4d"
+    "sha256": "4518d8da620091267eda13eed64e28a4d0f028b5391b1491c43b6037bf9d7bea"
   },
-  "git_commit": "052c272f4dfd4fe11083605a72e74c9b91b17251",
+  "git_commit": "87aa758bfd32c615df9c99b979f220bca6718714",
   "git_dirty": false,
   "config": {
     "model_id": "DMAPRIME-HYB",
-    "model_version": "3.5",
+    "model_version": "3.6",
     "seeds": [
       0,
       1,
@@ -79,11 +79,17 @@
       "weeks": 2,
       "method": "quantile"
     },
-    "_comment": "model_version: the hub metadata model_version for this model; calibration: spread multipliers around the median for horizons 0-3, per target; refit: retrain on all windows after early stopping; ed_model: \"obshyb\" submits the ED target from the ED forecast file of the weekly Flu MetroCast run instead of this model, except where it has no forecast; \"hyb\" or absent: this model; val: early stopping per target, \"recent\" (default, the last 8 anchor weeks) or \"last_season\" (the previous season's October-May), a list trains every seed with each and averages them; pool: per target, a second set of networks (its own level_gap, val and seeds) averaged over its seeds and combined with the main forecast as a linear pool (mixture), with the second's weight per horizon 0-3, before the calibration factors widen it; level_gap \"nat\" adds the national standardized level and the location's level minus it as inputs; holiday_shift: per target, an upward shift on the model's z scale (log1p(value * scale)) of forecasts whose target week contains Christmas (\"christmas\") or New Year's Day (\"newyear\"); absent: none; ed_bridge: with ed_model \"obshyb\", the admissions forecast of each location whose ED forecast came from that file is blended with an ED bridge (that ED forecast times the geometric mean of admissions / ED over the last \"weeks\" weeks), with the bridge's weight per horizon 0-3, \"quantile\" (weighted quantile average) or \"pool\" (linear pool); absent, or no such file that week: the model's admissions forecast; national_init: per target, the national forecast is taken from a second run of the same networks (main and pool) started from pretrained weights (\"main\", \"pool\" directories, one file per seed); every other location is unchanged; absent: none",
+    "_comment": "model_version: the hub metadata model_version for this model; calibration: spread multipliers around the median for horizons 0-3, per target; refit: retrain on all windows after early stopping; ed_model: \"obshyb\" submits the ED target from the ED forecast file of the weekly Flu MetroCast run instead of this model, except where it has no forecast; \"hyb\" or absent: this model; val: early stopping per target, \"recent\" (default, the last 8 anchor weeks) or \"last_season\" (the previous season's October-May), a list trains every seed with each and averages them; pool: per target, a second set of networks (its own level_gap, val and seeds) averaged over its seeds and combined with the main forecast as a linear pool (mixture), with the second's weight per horizon 0-3, before the calibration factors widen it; level_gap \"nat\" adds the national standardized level and the location's level minus it as inputs; holiday_shift: per target, an upward shift on the model's z scale (log1p(value * scale)) of forecasts whose target week contains Christmas (\"christmas\") or New Year's Day (\"newyear\"); absent: none; ed_bridge: with ed_model \"obshyb\", the admissions forecast of each location whose ED forecast came from that file is blended with an ED bridge (that ED forecast times the geometric mean of admissions / ED over the last \"weeks\" weeks), with the bridge's weight per horizon 0-3, \"quantile\" (weighted quantile average) or \"pool\" (linear pool); absent, or no such file that week: the model's admissions forecast; national_init: per target, the national forecast is taken from a second run of the same networks (main and pool) started from pretrained weights (\"main\", \"pool\" directories, one file per seed), or with \"median\" and \"interval\" (each such a pair of directories) the national median from the first and its spread around the median from the second; every other location is unchanged; absent: none",
     "national_init": {
       "wk inc flu hosp": {
-        "main": "dmaprime/weights/flusight_hosp_ar/main",
-        "pool": "dmaprime/weights/flusight_hosp_ar/pool"
+        "median": {
+          "main": "dmaprime/weights/flusight_hosp_ar/main",
+          "pool": "dmaprime/weights/flusight_hosp_ar/pool"
+        },
+        "interval": {
+          "main": "dmaprime/weights/flusight_hosp_seir/main",
+          "pool": "dmaprime/weights/flusight_hosp_seir/pool"
+        }
       }
     }
   },
@@ -92,10 +98,8 @@
     "target-hospital-admissions.csv": "abaf6ad9b3aee1951edd1c3eeb820c166d1352bc29d71da700122efcafba1b35",
     "locations.csv": "80aaa24750044a837e063812a1d0a22339c8b3a92513f71a23dac613eaaa29e0"
   },
-  "argv": [
-    "--no-sync"
-  ],
-  "synced": false,
+  "argv": [],
+  "synced": true,
   "versions": {
     "python": "3.14.2",
     "numpy": "2.4.1",
@@ -231,6 +235,6 @@
     ],
     "skipped": {},
     "model_file": "admissions_model.csv",
-    "model_sha256": "f6a4ad712c8c7b65b428e536a0443f4bd69828eeb137b9f4f9154cbd520e3878"
+    "model_sha256": "283a880d05c7d42409b732630fbd489c0154455dbb24bd2631a9d75448f62dc2"
   }
 }

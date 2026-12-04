@@ -1,6 +1,6 @@
 {
   "model_id": "DMAPRIME-HYB",
-  "model_version": "3.4",
+  "model_version": "3.5",
   "seeds": [
     0,
     1,
@@ -68,5 +68,11 @@
     "weeks": 2,
     "method": "quantile"
   },
-  "_comment": "model_version: the hub metadata model_version for this model; calibration: spread multipliers around the median for horizons 0-3, per target; refit: retrain on all windows after early stopping; ed_model: \"obshyb\" submits the ED target from the ED forecast file of the weekly Flu MetroCast run instead of this model, except where it has no forecast; \"hyb\" or absent: this model; val: early stopping per target, \"recent\" (default, the last 8 anchor weeks) or \"last_season\" (the previous season's October-May), a list trains every seed with each and averages them; pool: per target, a second set of networks (its own level_gap, val and seeds) averaged over its seeds and combined with the main forecast as a linear pool (mixture), with the second's weight per horizon 0-3, before the calibration factors widen it; level_gap \"nat\" adds the national standardized level and the location's level minus it as inputs; holiday_shift: per target, an upward shift on the model's z scale (log1p(value * scale)) of forecasts whose target week contains Christmas (\"christmas\") or New Year's Day (\"newyear\"); absent: none; ed_bridge: with ed_model \"obshyb\", the admissions forecast of each location whose ED forecast came from that file is blended with an ED bridge (that ED forecast times the geometric mean of admissions / ED over the last \"weeks\" weeks), with the bridge's weight per horizon 0-3, \"quantile\" (weighted quantile average) or \"pool\" (linear pool); absent, or no such file that week: the model's admissions forecast"
+  "_comment": "model_version: the hub metadata model_version for this model; calibration: spread multipliers around the median for horizons 0-3, per target; refit: retrain on all windows after early stopping; ed_model: \"obshyb\" submits the ED target from the ED forecast file of the weekly Flu MetroCast run instead of this model, except where it has no forecast; \"hyb\" or absent: this model; val: early stopping per target, \"recent\" (default, the last 8 anchor weeks) or \"last_season\" (the previous season's October-May), a list trains every seed with each and averages them; pool: per target, a second set of networks (its own level_gap, val and seeds) averaged over its seeds and combined with the main forecast as a linear pool (mixture), with the second's weight per horizon 0-3, before the calibration factors widen it; level_gap \"nat\" adds the national standardized level and the location's level minus it as inputs; holiday_shift: per target, an upward shift on the model's z scale (log1p(value * scale)) of forecasts whose target week contains Christmas (\"christmas\") or New Year's Day (\"newyear\"); absent: none; ed_bridge: with ed_model \"obshyb\", the admissions forecast of each location whose ED forecast came from that file is blended with an ED bridge (that ED forecast times the geometric mean of admissions / ED over the last \"weeks\" weeks), with the bridge's weight per horizon 0-3, \"quantile\" (weighted quantile average) or \"pool\" (linear pool); absent, or no such file that week: the model's admissions forecast; national_init: per target, the national forecast is taken from a second run of the same networks (main and pool) started from pretrained weights (\"main\", \"pool\" directories, one file per seed); every other location is unchanged; absent: none",
+  "national_init": {
+    "wk inc flu hosp": {
+      "main": "dmaprime/weights/flusight_hosp_ar/main",
+      "pool": "dmaprime/weights/flusight_hosp_ar/pool"
+    }
+  }
 }

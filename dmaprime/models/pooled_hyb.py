@@ -25,9 +25,21 @@ Pool (config 'pool', per target, optional): a second set of networks with its ow
 Holiday weeks (config 'holiday_shift', per target, optional): forecasts whose target week contains
 Christmas or New Year's Day are shifted up on z (dmaprime/models/holiday.py).
 
+Pretraining (optional): `pretrain(panels)` trains the network on other panels of the same shape
+(e.g. simulated seasons) and returns an `init` dict (weights and feature scaler); a forecaster
+created with `init=` starts `fit` from those weights and uses that scaler instead of a random
+initialization and its own scaler. Without `init` nothing changes. Saved inits are files
+<dir>/pretrain_<target with _>_seed<seed>.pt (init_path, save_init, load_init).
+
+National from pretrained networks (config 'national_init', per target, optional): the whole
+forecast (main networks and pool) is trained a second time with every network started from the
+pretrained init of its seed ('main' and 'pool' directories), and only the national location's
+forecast is taken from that second run; every other location is the first run's, unchanged.
+
 Hub-specific settings (targets, quantile levels, horizons, national location) come from the
 `hub` module passed in; see dmaprime/hubs/__init__.py.
 """
+import os
 import warnings
 
 import numpy as np
@@ -52,6 +64,8 @@ WEIGHT_DECAY = 1e-3
 MAX_EPOCHS = 200
 PATIENCE = 15
 VAL_WEEKS = 8          # most recent anchor weeks held out for early stopping
+PRETRAIN_MAX_EPOCHS = 40
+PRETRAIN_PATIENCE = 5
 INPUT_NOISE = 0.01
 # Default of the local-season inputs when a forecaster is created without local_season
 LOCAL_SEASON = False
@@ -180,7 +194,7 @@ def pinball_loss(preds, target, quantiles):
 class PooledHybForecaster:
     """Feature scaler + HybridCNNForecaster trained on all locations for one target of a hub."""
 
-    def __init__(self, hub, target, seed=0, local_season=None, val='recent', level_gap=None):
+    def __init__(self, hub, target, seed=0, local_season=None, val='recent', level_gap=None, init=None):
         if level_gap not in LEVEL_GAPS:
             raise ValueError(f'unknown level_gap {level_gap}')
         self.level_gap = level_gap
@@ -191,6 +205,7 @@ class PooledHybForecaster:
         if val not in ('recent', 'last_season'):
             raise ValueError(f'unknown val mode {val}')
         self.val = val
+        self.init = init   # from pretrain(): {'state', 'mean', 'std'}; fit starts from it
         self.model = None
         self.mean = self.std = None
 
@@ -232,9 +247,12 @@ class PooledHybForecaster:
         ok = np.isfinite(Y).all(axis=1)
         X, Y, keys = X[ok], Y[ok], keys[ok]
 
-        flat = X.reshape(-1, X.shape[2])
-        self.mean, self.std = flat.mean(axis=0), flat.std(axis=0)
-        self.std[self.std < 1e-6] = 1.0
+        if self.init is None:
+            flat = X.reshape(-1, X.shape[2])
+            self.mean, self.std = flat.mean(axis=0), flat.std(axis=0)
+            self.std[self.std < 1e-6] = 1.0
+        else:
+            self.mean, self.std = self.init['mean'], self.init['std']
         X = self._scale(X)
 
         val_mask = validation_mask(panel, cutoff, keys, self.val)
@@ -245,6 +263,8 @@ class PooledHybForecaster:
 
         q = torch.tensor(hub.QUANTILES, dtype=torch.float32, device=DEVICE)
         model, optimizer = self._new_model(X.shape[2])
+        if self.init is not None and self.init.get('state') is not None:   # None: only the scaler
+            model.load_state_dict(self.init['state'])
         scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=5)
 
         best_loss, best_state, best_epoch, bad_epochs, lrs = float('inf'), None, 0, 0, []
@@ -282,6 +302,66 @@ class PooledHybForecaster:
                   f"{epoch + 1} epochs, best val pinball {best_loss:.4f} at epoch {best_epoch + 1}{refit_note}")
         return self
 
+    def pretrain(self, panels, val_panels=1, verbose=False):
+        """Train on every labelled window of `panels` (same inputs as fit), the last `val_panels`
+        panels held out for early stopping; the features are standardized with these panels'
+        statistics. Sets and returns self.init ({'state', 'mean', 'std'}) and self.model."""
+        hub = self.hub
+        torch.manual_seed(self.seed)
+        np.random.seed(self.seed)
+        parts = []
+        for p in panels:
+            last = len(p.dates) - 1
+            X, Y, _ = build_windows(hub, p, self.target, last, range(INPUT_WINDOW, last - hub.HORIZONS + 1),
+                                    self.local_season, self.level_gap)
+            ok = np.isfinite(Y).all(axis=1)
+            parts.append((X[ok], Y[ok]))
+        n_train = len(parts) - val_panels
+        X = np.concatenate([x for x, _ in parts[:n_train]])
+        Y = np.concatenate([y for _, y in parts[:n_train]])
+        flat = X.reshape(-1, X.shape[2])
+        self.mean, self.std = flat.mean(axis=0), flat.std(axis=0)
+        self.std[self.std < 1e-6] = 1.0
+        loader = DataLoader(TensorDataset(torch.from_numpy(self._scale(X)), torch.from_numpy(Y)),
+                            batch_size=BATCH_SIZE, shuffle=True)
+        X_val = torch.from_numpy(self._scale(np.concatenate([x for x, _ in parts[n_train:]]))).to(DEVICE)
+        Y_val = torch.from_numpy(np.concatenate([y for _, y in parts[n_train:]])).to(DEVICE)
+        q = torch.tensor(hub.QUANTILES, dtype=torch.float32, device=DEVICE)
+        model, optimizer = self._new_model(X.shape[2])
+        scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=2)
+        best_loss, best_state, best_epoch, bad = float('inf'), None, 0, 0
+        for epoch in range(PRETRAIN_MAX_EPOCHS):
+            self._train_epoch(model, loader, optimizer, q)
+            model.eval()
+            with torch.no_grad():
+                val_loss = sum(pinball_loss(model(X_val[i:i + 8192]), Y_val[i:i + 8192], q).item() * len(Y_val[i:i + 8192])
+                               for i in range(0, len(Y_val), 8192)) / len(Y_val)
+            scheduler.step(val_loss)
+            if verbose:
+                print(f'  pretrain epoch {epoch + 1}: val pinball {val_loss:.4f}', flush=True)
+            if val_loss < best_loss - 1e-6:
+                best_loss, best_epoch, bad = val_loss, epoch, 0
+                best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+            else:
+                bad += 1
+                if bad >= PRETRAIN_PATIENCE:
+                    break
+        model.load_state_dict(best_state)
+        self.model = model
+        self.init = {'state': best_state, 'mean': self.mean, 'std': self.std}
+        if verbose:
+            print(f'{self.target} seed {self.seed}: pretrained on {len(Y)} windows ({n_train} panels), '
+                  f'{len(Y_val)} val windows, best val pinball {best_loss:.4f} at epoch {best_epoch + 1} of {epoch + 1}',
+                  flush=True)
+        return self.init
+
+    def use_init(self, input_size):
+        """Use the pretrained network as is (no fit): for checking pretraining alone."""
+        self.model, _ = self._new_model(input_size)
+        self.model.load_state_dict(self.init['state'])
+        self.mean, self.std = self.init['mean'], self.init['std']
+        return self
+
     def predict_delta(self, panel, origin):
         """Quantiles of z change for every location at origin index: (keys, deltas (N, H, Q))."""
         X, _, keys = build_windows(self.hub, panel, self.target, origin, [origin], self.local_season, self.level_gap)
@@ -289,6 +369,20 @@ class PooledHybForecaster:
         with torch.no_grad():
             out = self.model(torch.from_numpy(self._scale(X)).to(DEVICE)).cpu().numpy()
         return keys, np.sort(out, axis=2)
+
+
+def init_path(init_dir, target, seed):
+    return os.path.join(init_dir, f"pretrain_{target.replace(' ', '_')}_seed{seed}.pt")
+
+
+def save_init(path, init):
+    torch.save({'state': init['state'] or {}, 'mean': torch.from_numpy(np.asarray(init['mean'])),
+                'std': torch.from_numpy(np.asarray(init['std']))}, path)
+
+
+def load_init(path):
+    d = torch.load(path, map_location='cpu', weights_only=True)
+    return {'state': d['state'] or None, 'mean': d['mean'].numpy(), 'std': d['std'].numpy()}
 
 
 def last_z(panel, target, origin, keys):
@@ -333,12 +427,14 @@ def linear_pool(qa, qb, taus, w, grid=POOL_GRID):
     return out.reshape(shape)
 
 
-def seed_mean(hub, panel, target, origin, config, modes, seeds, level_gap=None, verbose=True):
-    """Train every (early-stopping mode, seed) and average their z-change quantiles: (keys, (N, H, Q))."""
+def seed_mean(hub, panel, target, origin, config, modes, seeds, level_gap=None, verbose=True, init_dir=None):
+    """Train every (early-stopping mode, seed) and average their z-change quantiles: (keys, (N, H, Q)).
+    With init_dir every network starts from the pretrained init of its seed there."""
     deltas, keys = [], None
     for mode in modes:
         for seed in seeds:
-            model = PooledHybForecaster(hub, target, seed=seed, val=mode, level_gap=level_gap,
+            init = load_init(init_path(init_dir, target, seed)) if init_dir else None
+            model = PooledHybForecaster(hub, target, seed=seed, val=mode, level_gap=level_gap, init=init,
                                         local_season=target in config.get('local_season', [])).fit(
                 panel, origin, verbose=verbose, refit=config.get('refit', False),
                 refit_exclude_weeks=config.get('refit_exclude_weeks', 0))
@@ -358,17 +454,18 @@ def forecast(hub, panel, target, config, verbose=True):
              'val': {target: mode or [modes]},
              'pool': {target: {'weight': [per horizon], 'seeds': [...], 'val': mode or [modes],
                                'level_gap': 'nat' or null}},
-             'holiday_shift': {target: {'christmas': z shift, 'newyear': z shift}} (all optional)}.
+             'holiday_shift': {target: {'christmas': z shift, 'newyear': z shift}},
+             'national_init': {target: {'main': dir, 'pool': dir}} (all optional)}.
     With a list of early-stopping modes, every seed is trained once per mode and all forecasts
     (z-change quantiles) are averaged. With a pool for the target, a second set of networks is
     trained with the pool's settings and averaged the same way, and the two distributions are
     combined by linear_pool with the pool's weight per horizon; the calibration factors then widen
-    the pooled forecast.
+    the pooled forecast. With national_init for the target, the national row is replaced (before the
+    holiday shift and the calibration) by the same forecast from networks started from those inits.
     """
     origin = panel.latest_origin(target)
     modes = config.get('val', {}).get(target, 'recent')
     modes = modes if isinstance(modes, list) else [modes]
-    keys, deltas = seed_mean(hub, panel, target, origin, config, modes, config['seeds'], verbose=verbose)
     pool = config.get('pool', {}).get(target)
     if pool:
         if config.get('refit', False):
@@ -378,13 +475,34 @@ def forecast(hub, panel, target, config, verbose=True):
             raise ValueError(f'{target}: pool weight needs one value per horizon')
         pool_modes = pool.get('val', 'recent')
         pool_modes = pool_modes if isinstance(pool_modes, list) else [pool_modes]
-        pool_keys, pool_deltas = seed_mean(hub, panel, target, origin, config, pool_modes, pool['seeds'],
-                                           level_gap=pool.get('level_gap'), verbose=verbose)
-        if not pool_keys.equals(keys):
-            raise RuntimeError(f'{target}: the pool networks produced different locations')
-        taus = np.asarray(hub.QUANTILES, dtype=float)
-        deltas = np.stack([linear_pool(deltas[:, h], pool_deltas[:, h], taus, w=weights[h])
-                           for h in range(hub.HORIZONS)], axis=1)
+
+    def pooled_deltas(init_dirs):
+        keys, deltas = seed_mean(hub, panel, target, origin, config, modes, config['seeds'], verbose=verbose,
+                                 init_dir=init_dirs.get('main'))
+        if pool:
+            pool_keys, pool_deltas = seed_mean(hub, panel, target, origin, config, pool_modes, pool['seeds'],
+                                               level_gap=pool.get('level_gap'), verbose=verbose,
+                                               init_dir=init_dirs.get('pool'))
+            if not pool_keys.equals(keys):
+                raise RuntimeError(f'{target}: the pool networks produced different locations')
+            taus = np.asarray(hub.QUANTILES, dtype=float)
+            deltas = np.stack([linear_pool(deltas[:, h], pool_deltas[:, h], taus, w=weights[h])
+                               for h in range(hub.HORIZONS)], axis=1)
+        return keys, deltas
+
+    keys, deltas = pooled_deltas({})
+    national = config.get('national_init', {}).get(target)
+    if national:
+        if not national.get('main') or (pool and not national.get('pool')):
+            raise ValueError(f"{target}: national_init needs 'main' (and 'pool' with a pool) directories")
+        nat_keys, nat_deltas = pooled_deltas(national)
+        if not nat_keys.equals(keys):
+            raise RuntimeError(f'{target}: the pretrained networks produced different locations')
+        row = np.flatnonzero(keys['location'].to_numpy() == hub.NATIONAL)
+        if len(row) != 1:
+            raise RuntimeError(f'{target}: no national forecast to replace')
+        deltas = deltas.copy()
+        deltas[row] = nat_deltas[row]
     shift = holiday.shifts(config, target, panel.dates[origin], hub.HORIZONS)
     deltas = holiday.apply(deltas, shift)
     widen = config['calibration'][target]
@@ -393,6 +511,8 @@ def forecast(hub, panel, target, config, verbose=True):
         pool_note = (f", pooled with {pool.get('level_gap')} {pool_modes} seeds {pool['seeds']} weight {weights}"
                      if pool else '')
         shift_note = f', {holiday.describe(shift)}' if shift is not None else ''
+        shift_note += (f", national from pretrained networks ({national['main']}, {national.get('pool')})"
+                       if national else '')
         print(f'{target}: data through {panel.dates[origin]:%Y-%m-%d}, {len(keys)} locations, '
               f'early stopping {modes}{pool_note}, widen {widen}{shift_note}')
     return Forecast(target=target, last_date=panel.dates[origin], locations=list(keys['location']),

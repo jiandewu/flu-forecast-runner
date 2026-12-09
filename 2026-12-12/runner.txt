@@ -1,0 +1,3 @@
+cpu: INTEL(R) XEON(R) PLATINUM 8573C
+torch_cpu_capability: AVX512
+image: ubuntu24 20261129.29.1

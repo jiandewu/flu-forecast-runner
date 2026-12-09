@@ -1,0 +1,113 @@
+{
+  "created_at": "2026-12-09T21:40:11+00:00",
+  "hub": "metrocast",
+  "model": "pooled_obshyb",
+  "reference_date": "2026-12-12",
+  "submission": {
+    "file": "2026-12-12-DMAPRIME-ObsHYB.parquet",
+    "sha256": "25ca575e66fe57c70a8b01bb75f63ff09097e89a7c5106c28a675c2c98f6dc3b"
+  },
+  "git_commit": "87aa758bfd32c615df9c99b979f220bca6718714",
+  "git_dirty": false,
+  "config": {
+    "model_id": "DMAPRIME-ObsHYB",
+    "model_version": "1.3",
+    "seeds": [
+      0,
+      1,
+      2
+    ],
+    "calibration": {
+      "Flu ED visits pct": [
+        1.3,
+        1.3,
+        1.3,
+        1.3
+      ]
+    },
+    "flag_inputs": true,
+    "flag_train": "none",
+    "val": [
+      "recent",
+      "last_season"
+    ],
+    "copula": "gaussian",
+    "sample_seed": 0,
+    "holiday_shift": {
+      "Flu ED visits pct": {
+        "christmas": 0.24,
+        "newyear": 0.03
+      }
+    },
+    "_comment": "model_version: the hub metadata model_version for this model; calibration: spread multipliers around the median for horizons 0-3 (1.0: no widening); flag_inputs: reliability flags of the own series as inputs; flag_train: 'drop' leaves out training windows with flagged label weeks, 'none' keeps them; val: early-stopping mode(s), 'recent' and/or 'last_season', forecasts of all modes averaged; copula: 'gaussian' (correlation of validation errors), 'independent' or 'comonotone'; sample_seed: seed of the copula draws; holiday_shift: per target, an upward shift on the model's z scale (log1p(value * scale)) of forecasts whose target week contains Christmas (\"christmas\") or New Year's Day (\"newyear\"); absent: none"
+  },
+  "data_files": {
+    "latest-data.csv": "a6bd0a26092fa4b4af467a8ff0cd5776c89f01bcbfc2775a4d6488542fc52061",
+    "locations.csv": "f4f3a41735e1d80ec33f534f7833fdffccd3830e91635f717b458965c088076a",
+    "tasks.json": "5b50167cfc99723b31a1cda94d3361380f7526a4ee61148d19dd8fab0e479fa5",
+    "nssp.parquet": "ff7413a73a95d91ed858242472269a88f28f38cc8d33268d2dda873371ad9d7c",
+    "nssp_thresholds.csv": "0a51ba6a35d35251ee711043d53da2690a30040ec591d6a3eb1f3274c7ef973c"
+  },
+  "argv": [
+    "automation.metrocast_weekly",
+    "combine"
+  ],
+  "synced": false,
+  "versions": {
+    "python": "3.14.2",
+    "numpy": "2.4.1",
+    "pandas": "2.3.3",
+    "torch": "2.10.0+cpu",
+    "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.39"
+  },
+  "parts": [
+    {
+      "val": "recent",
+      "seed": 0,
+      "data_through": "2026-12-05",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "torch_threads": 2,
+      "torch_cpu_capability": "AVX2"
+    },
+    {
+      "val": "recent",
+      "seed": 1,
+      "data_through": "2026-12-05",
+      "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+      "torch_threads": 2,
+      "torch_cpu_capability": "AVX512"
+    },
+    {
+      "val": "recent",
+      "seed": 2,
+      "data_through": "2026-12-05",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "torch_threads": 2,
+      "torch_cpu_capability": "AVX2"
+    },
+    {
+      "val": "last_season",
+      "seed": 0,
+      "data_through": "2026-12-05",
+      "cpu": "Intel(R) Xeon(R) 6975P-C",
+      "torch_threads": 2,
+      "torch_cpu_capability": "AVX512"
+    },
+    {
+      "val": "last_season",
+      "seed": 1,
+      "data_through": "2026-12-05",
+      "cpu": "AMD EPYC 9V74 80-Core Processor",
+      "torch_threads": 2,
+      "torch_cpu_capability": "AVX512"
+    },
+    {
+      "val": "last_season",
+      "seed": 2,
+      "data_through": "2026-12-05",
+      "cpu": "Intel(R) Xeon(R) 6975P-C",
+      "torch_threads": 2,
+      "torch_cpu_capability": "AVX512"
+    }
+  ]
+}

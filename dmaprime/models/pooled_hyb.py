@@ -37,6 +37,9 @@ pretrained init of its seed ('main' and 'pool' directories), and only the nation
 forecast is taken from that second run; every other location is the first run's, unchanged.
 With {'median': dirs, 'interval': dirs} two such runs are made: the national median comes from the
 first and the spread around it (each quantile minus the median, on z) from the second.
+All locations from pretrained networks (config 'pretrained_init', same form): every location's
+forecast is made that way, and the networks without pretraining are not trained. The two options
+exclude each other.
 
 Hub-specific settings (targets, quantile levels, horizons, national location) come from the
 `hub` module passed in; see dmaprime/hubs/__init__.py.
@@ -458,7 +461,8 @@ def forecast(hub, panel, target, config, verbose=True):
                                'level_gap': 'nat' or null}},
              'holiday_shift': {target: {'christmas': z shift, 'newyear': z shift}},
              'national_init': {target: {'main': dir, 'pool': dir}
-                               or {'median': {'main', 'pool'}, 'interval': {'main', 'pool'}}} (all optional)}.
+                               or {'median': {'main', 'pool'}, 'interval': {'main', 'pool'}}},
+             'pretrained_init': {target: same as national_init} (all optional)}.
     With a list of early-stopping modes, every seed is trained once per mode and all forecasts
     (z-change quantiles) are averaged. With a pool for the target, a second set of networks is
     trained with the pool's settings and averaged the same way, and the two distributions are
@@ -466,6 +470,8 @@ def forecast(hub, panel, target, config, verbose=True):
     the pooled forecast. With national_init for the target, the national row is replaced (before the
     holiday shift and the calibration) by the same forecast from networks started from those inits
     (with 'median' and 'interval': the first run's median plus the second run's spread around its median).
+    With pretrained_init for the target, every location gets that forecast and the networks without
+    pretraining are not trained (pretrained_init and national_init exclude each other).
     """
     origin = panel.latest_origin(target)
     modes = config.get('val', {}).get(target, 'recent')
@@ -494,13 +500,36 @@ def forecast(hub, panel, target, config, verbose=True):
                                for h in range(hub.HORIZONS)], axis=1)
         return keys, deltas
 
-    keys, deltas = pooled_deltas({})
     national = config.get('national_init', {}).get(target)
-    if national:
-        parts = (national['median'], national['interval']) if 'median' in national else (national,)
+    everywhere = config.get('pretrained_init', {}).get(target)
+    if national and everywhere:
+        raise ValueError(f'{target}: national_init and pretrained_init exclude each other')
+    spec = everywhere or national
+    if spec:
+        parts = (spec['median'], spec['interval']) if 'median' in spec else (spec,)
         for dirs in parts:
             if not dirs.get('main') or (pool and not dirs.get('pool')):
-                raise ValueError(f"{target}: national_init needs 'main' (and 'pool' with a pool) directories")
+                raise ValueError(f"{target}: {'pretrained_init' if everywhere else 'national_init'} needs 'main' "
+                                 "(and 'pool' with a pool) directories")
+
+    def combined(runs):
+        if len(runs) == 1:
+            return runs[0]
+        m = hub.MEDIAN_IDX
+        return runs[0][:, :, m:m + 1] + (runs[1] - runs[1][:, :, m:m + 1])
+
+    if everywhere:
+        keys, runs = None, []
+        for dirs in parts:
+            run_keys, run_deltas = pooled_deltas(dirs)
+            if keys is not None and not run_keys.equals(keys):
+                raise RuntimeError(f'{target}: the pretrained networks produced different locations')
+            keys = run_keys
+            runs.append(run_deltas)
+        deltas = combined(runs)
+    else:
+        keys, deltas = pooled_deltas({})
+    if national:
         row = np.flatnonzero(keys['location'].to_numpy() == hub.NATIONAL)
         if len(row) != 1:
             raise RuntimeError(f'{target}: no national forecast to replace')
@@ -511,11 +540,7 @@ def forecast(hub, panel, target, config, verbose=True):
                 raise RuntimeError(f'{target}: the pretrained networks produced different locations')
             runs.append(nat_deltas[row])
         deltas = deltas.copy()
-        if len(runs) == 1:
-            deltas[row] = runs[0]
-        else:
-            m = hub.MEDIAN_IDX
-            deltas[row] = runs[0][:, :, m:m + 1] + (runs[1] - runs[1][:, :, m:m + 1])
+        deltas[row] = combined(runs)
     shift = holiday.shifts(config, target, panel.dates[origin], hub.HORIZONS)
     deltas = holiday.apply(deltas, shift)
     widen = config['calibration'][target]
@@ -524,11 +549,12 @@ def forecast(hub, panel, target, config, verbose=True):
         pool_note = (f", pooled with {pool.get('level_gap')} {pool_modes} seeds {pool['seeds']} weight {weights}"
                      if pool else '')
         shift_note = f', {holiday.describe(shift)}' if shift is not None else ''
-        if national:
-            shift_note += (f", national median from pretrained networks ({national['median']['main']}, "
-                           f"{national['median'].get('pool')}), its spread from ({national['interval']['main']}, "
-                           f"{national['interval'].get('pool')})" if 'median' in national else
-                           f", national from pretrained networks ({national['main']}, {national.get('pool')})")
+        if spec:
+            who = 'all locations: ' if everywhere else 'national '
+            shift_note += (f", {who}median from pretrained networks ({spec['median']['main']}, "
+                           f"{spec['median'].get('pool')}), its spread from ({spec['interval']['main']}, "
+                           f"{spec['interval'].get('pool')})" if 'median' in spec else
+                           f", {who.rstrip(': ')} from pretrained networks ({spec['main']}, {spec.get('pool')})")
         print(f'{target}: data through {panel.dates[origin]:%Y-%m-%d}, {len(keys)} locations, '
               f'early stopping {modes}{pool_note}, widen {widen}{shift_note}')
     return Forecast(target=target, last_date=panel.dates[origin], locations=list(keys['location']),

@@ -10,6 +10,8 @@ Rules come from the hub's hub-config/tasks.json (downloaded each time, cached in
     - values finite and within the task's [minimum, maximum]; ED proportions <= 1
     - quantiles non-decreasing
 The hubs have no plausibility limits (no hub-config/validations.yml) and accept non-integer counts.
+A note (not an error) lists the locations with recent data that have no forecast for a target
+(check_submission.missing_locations).
 
     python -m automation.check_resp_submission covid <file> [--no-window]
 """
@@ -25,6 +27,7 @@ import numpy as np
 import pandas as pd
 
 from dmaprime.hubs import covid, rsv
+from automation.check_submission import missing_locations
 
 HUBS = {covid.NAME: covid, rsv.NAME: rsv}
 COLUMNS = ['reference_date', 'target', 'horizon', 'target_end_date', 'location',
@@ -147,6 +150,7 @@ def check(hub_name, path, window=True, today=None):
 
         notes.append(f'{target}: {rows["location"].nunique()} locations, horizons '
                      f'{sorted(int(h) for h in rows["horizon"].unique())}, {len(rows)} rows')
+    notes += missing_locations(df, hub.TARGETS, hub.DATA_DIR, ref)
     return errors, notes
 
 

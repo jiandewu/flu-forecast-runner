@@ -139,18 +139,19 @@ def load_ed_part(mode, seed):
 
 
 def write_ed(panel, origin, ed_preds, corrs, run_dir, widen=None, shift=None):
-    """Seed-averaged quantiles of the FluSight ED series that are current (lag 0) to run_dir/ED_FILE,
-    as proportions (the FluSight unit), with the config's spread calibration (widen, per horizon) and
-    holiday shift (z per horizon, or None) as for the MetroCast submission. Returns the number of
-    locations written."""
+    """Seed-averaged quantiles of the FluSight ED series to run_dir/ED_FILE, as proportions (the FluSight
+    unit), with the config's spread calibration (widen, per horizon) and holiday shift (z per horizon, or
+    None) as for the MetroCast submission. Returns the number of locations written.
+
+    Series whose latest data are a week behind (lag 1, e.g. a state that did not report to NSSP this week)
+    are written too, forecast from their own latest week (last_date) for the same target weeks as the
+    current ones; FluSight uses them for locations that have no forecast of their own."""
     if not ed_preds or not all(ed_preds):
         return 0
     slug_of = {loc: s for s, loc in ed_locations(panel).items()}
     spec = hub.TARGETS[hub.TARGET]
     rows = []
     for o, keys, deltas, _ in po.combine_predictions(ed_preds, corrs, origin, hub.HORIZONS):
-        if o != origin:
-            continue   # a week behind: FluSight keeps its own forecast there
         cols = [panel.locations.index(l) for l in keys['location']]
         z_last = panel.z[hub.TARGET][o, cols]
         deltas = holiday.apply(po.calibrate(hub, np.sort(deltas, axis=2), widen), shift)
@@ -196,6 +197,13 @@ def cmd_combine(args, summary):
                                          holiday.shifts(config, hub.TARGET, panel.dates[origin], hub.HORIZONS))
     summary.append(f'FluSight ED: {n_ed} locations in {ED_FILE}' if n_ed else
                    f'WARNING: no {ED_FILE} for FluSight' + (' (fallback)' if fallback else ''))
+    if n_ed:
+        ed = pd.read_csv(os.path.join(os.path.dirname(path), ED_FILE))
+        late = ed.loc[ed['last_date'] < f'{panel.dates[origin]:%Y-%m-%d}', ['state', 'last_date']].drop_duplicates()
+        if len(late):
+            summary.append(f'WARNING: FluSight ED a week behind for {len(late)} locations (no NSSP data for '
+                           f'{panel.dates[origin]:%Y-%m-%d}): '
+                           + ', '.join(f'{s} (from {d})' for s, d in zip(late['state'], late['last_date'])))
     run_json = os.path.join(os.path.dirname(path), 'run.json')
     with open(run_json) as f:
         record = json.load(f)

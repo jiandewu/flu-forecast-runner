@@ -7,6 +7,8 @@ for the nation and every state's NSSP series, from the networks trained for Metr
 The FluSight weekly run replaces the ED rows of the HYB file with them, location by location
 (hub.submission_frame, as for HYB's own rows). A location keeps HYB's forecast when the file has
 no forecast for it from the same week, or its last observed value differs from FluSight's data.
+A location HYB has no ED forecast for because its data stop a week early (no value for the last week)
+gets the file's forecast from its own latest week (add_late); its admissions are not bridged.
 The file used is copied into the FluSight run record (obshyb_ed.csv) and listed in run.json.
 With the config's "ed_bridge" (automation/ed_bridge.py), the admissions forecast of every location whose ED
 was replaced is then blended with the ED bridge (that ED forecast x admissions / ED ratio); without the file
@@ -26,6 +28,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
+from dmaprime.data.panel import to_z
 from dmaprime.hubs import flusight as hub
 from dmaprime.models.base import Forecast
 from automation import ed_bridge
@@ -130,10 +133,51 @@ def apply(path, ed, data_dir=None):
     return replaced, kept
 
 
-def bridge_admissions(path, ed, locations, cfg, data_dir=None):
+def add_late(path, ed, data_dir=None):
+    """Add ED rows (in place) for the locations the submission at path has no ED forecast for because their
+    data stop a week early (no value for the last week, e.g. a state that did not report to NSSP), from the
+    ED file's forecast from their own latest week (same target weeks). A location is added only when the
+    file's last value matches FluSight's data for that week. Returns ({location: last_date} added,
+    {location: reason} not added)."""
+    df = pd.read_csv(path, dtype={'location': str})
+    columns = list(df.columns)
+    last = pd.Timestamp(df['reference_date'].iloc[0]) - pd.Timedelta(weeks=1)
+    ed = ed[pd.to_datetime(ed['last_date']) < last]
+    data = pd.read_csv(os.path.join(data_dir or hub.DATA_DIR, hub.TARGETS[ED_TARGET]['file']),
+                       dtype={'location': str}, parse_dates=['date'])
+    values_at = data.pivot_table(index='date', columns='location', values='value')
+    have = set(df.loc[df['target'] == ED_TARGET, 'location'])
+    state_of = _state_of(data_dir)
+    added, skipped, values = {}, {}, []
+    for loc in sorted(set(data['location']) - have):
+        g = ed[ed['state'] == state_of.get(loc)]
+        if g.empty:
+            continue   # nothing to add: reported by the submission check as a location without a forecast
+        if last in values_at.index and np.isfinite(values_at.at[last, loc]):
+            skipped[loc] = f'has data for {last:%Y-%m-%d}'
+            continue
+        own = pd.Timestamp(g['last_date'].iloc[0])
+        ours = g['last_value'].iloc[0]
+        theirs = values_at.at[own, loc] if own in values_at.index else np.nan
+        if not np.isfinite(theirs) or abs(ours - theirs) > max(ABS_TOL, REL_TOL * theirs):
+            skipped[loc] = f'last value {ours:.5f} (NSSP) vs {theirs:.5f} (FluSight data) for {own:%Y-%m-%d}'
+            continue
+        values.append(_quantiles(g))
+        added[loc] = f'{own:%Y-%m-%d}'
+    if added:
+        fc = Forecast(target=ED_TARGET, last_date=last, locations=list(added), output_type=hub.OUTPUT_TYPE,
+                      output_type_ids=hub.QUANTILES, values=np.stack(values))
+        new = hub.submission_frame(fc, hub.populations(data_dir))
+        _write(pd.concat([df, new], ignore_index=True), columns, path)
+    return added, skipped
+
+
+def bridge_admissions(path, ed, locations, cfg, data_dir=None, info=None):
     """Blend the admissions rows of the submission at path with the ED bridge for the given locations
-    (those whose ED rows came from ed), in place. Returns (locations bridged, {location: reason} skipped)."""
+    (those whose ED rows came from ed), in place. Returns (locations bridged, {location: reason} skipped);
+    with info (a dict), info['decline'] = the locations that got the config's decline weights."""
     weights, weeks, method = ed_bridge.check_config(cfg, hub.HORIZONS)
+    decline = ed_bridge.check_decline(cfg, hub.HORIZONS)
     df = pd.read_csv(path, dtype={'location': str})
     columns = list(df.columns)
     last = pd.Timestamp(df['reference_date'].iloc[0]) - pd.Timedelta(weeks=1)
@@ -150,8 +194,21 @@ def bridge_admissions(path, ed, locations, cfg, data_dir=None):
         model.append(np.sort(v.to_numpy(dtype=float), axis=1))
         bridge.append(_quantiles(ed[ed['state'] == state_of[loc]]) * r[loc])
         bridged.append(loc)
+    falling = []
+    if bridged and decline:
+        dl_locs, threshold, _ = decline
+        hosp = _data(HOSP_TARGET, data_dir, last)
+        hosp_z = pd.DataFrame(to_z(hosp, hub.TARGETS[HOSP_TARGET]), index=hosp.index, columns=hosp.columns)
+        g = ed_bridge.trailing_growth(hosp_z, last)
+        falling = [loc for loc in bridged if loc in dl_locs and g.get(loc, np.nan) < threshold]
+    if info is not None:
+        info['decline'] = falling
     if bridged:
         values = ed_bridge.blend(np.stack(model), np.stack(bridge), weights, method, hub.QUANTILES)
+        if falling:
+            rows = [bridged.index(loc) for loc in falling]
+            values[rows] = ed_bridge.blend(np.stack(model)[rows], np.stack(bridge)[rows], decline[2], method,
+                                           hub.QUANTILES)
         fc = Forecast(target=HOSP_TARGET, last_date=last, locations=bridged, output_type=hub.OUTPUT_TYPE,
                       output_type_ids=hub.QUANTILES, values=values)
         new = hub.submission_frame(fc, hub.populations(data_dir))
@@ -170,11 +227,13 @@ def use_obshyb_ed(path, ed, commit, summary, branch=RUNS_BRANCH, bridge=None):
     the admissions forecasts of those locations with the ED bridge); copy it into the run record and
     update run.json."""
     replaced, kept = apply(path, ed)
+    late, late_skipped = add_late(path, ed)
     run_dir = os.path.dirname(path)
     if bridge:
         df = pd.read_csv(path, dtype={'location': str})
         df[df['target'] == HOSP_TARGET].to_csv(os.path.join(run_dir, MODEL_ADMISSIONS_FILE), index=False)
-    bridged, skipped = bridge_admissions(path, ed, replaced, bridge) if bridge else ([], {})
+    info = {}
+    bridged, skipped = bridge_admissions(path, ed, replaced, bridge, info=info) if bridge else ([], {})
     ed.to_csv(os.path.join(run_dir, RECORD_FILE), index=False)
     run_json = os.path.join(run_dir, 'run.json')
     if os.path.exists(run_json):
@@ -182,20 +241,32 @@ def use_obshyb_ed(path, ed, commit, summary, branch=RUNS_BRANCH, bridge=None):
             record = json.load(f)
         record['submission']['sha256'] = sha256(path)
         record['ed_obshyb'] = {'file': RECORD_FILE, 'sha256': sha256(os.path.join(run_dir, RECORD_FILE)),
-                               'branch': branch, 'commit': commit, 'replaced': replaced, 'kept': kept}
+                               'branch': branch, 'commit': commit, 'replaced': replaced, 'kept': kept,
+                               **({'late': late} if late else {}),
+                               **({'late_skipped': late_skipped} if late_skipped else {})}
         if bridge:
             record['ed_bridge'] = {'config': bridge, 'bridged': bridged, 'skipped': skipped,
+                                   **({'decline': info['decline']} if bridge.get('decline') else {}),
                                    'model_file': MODEL_ADMISSIONS_FILE,
                                    'model_sha256': sha256(os.path.join(run_dir, MODEL_ADMISSIONS_FILE))}
         with open(run_json, 'w', encoding='utf-8') as f:
             json.dump(record, f, indent=2)
-    summary.append(f'ED: DMAPRIME-ObsHYB for {len(replaced)} locations ({branch}@{(commit or "")[:7]})')
+    summary.append(f'ED: DMAPRIME-ObsHYB for {len(replaced) + len(late)} locations ({branch}@{(commit or "")[:7]})')
+    if late:
+        summary.append(f'WARNING: ED data a week behind for {len(late)} locations, forecast from their latest week '
+                       '(admissions not bridged there): ' + ', '.join(f'{k} (from {v})' for k, v in late.items()))
+    if late_skipped:
+        summary.append(f'WARNING: ED not added for {len(late_skipped)} locations with no forecast: '
+                       + '; '.join(f'{k} ({v})' for k, v in late_skipped.items()))
     if kept:
         summary.append(f'WARNING: ED kept from HYB for {len(kept)} locations: '
                        + '; '.join(f'{k} ({v})' for k, v in kept.items()))
     if bridge:
         summary.append(f'Admissions: ED bridge for {len(bridged)} locations (weight {bridge["weight"]}, '
                        f'{bridge.get("method", "quantile")}, {bridge.get("weeks", 2)} weeks)')
+        if bridge.get('decline'):
+            summary.append(f'Admissions: decline weight {bridge["decline"]["weight"]} for '
+                           f'{", ".join(info["decline"]) or "no location"} (trailing growth < {bridge["decline"]["growth"]})')
         if skipped:
             summary.append(f'WARNING: admissions not bridged for {len(skipped)} locations: '
                            + '; '.join(f'{k} ({v})' for k, v in skipped.items()))
@@ -209,14 +280,19 @@ def main():
     ed = pd.read_csv(ed_path)
     replaced, kept = apply(path, ed, data_dir)
     print(f'ED replaced for {len(replaced)} locations; kept from HYB: {kept}')
+    late, late_skipped = add_late(path, ed, data_dir)
+    if late or late_skipped:
+        print(f'ED added from a week behind: {late}; not added: {late_skipped}')
     run_json = os.path.join(os.path.dirname(ed_path), 'run.json')
     cfg = None
     if os.path.exists(run_json):
         with open(run_json) as f:
             cfg = (json.load(f).get('ed_bridge') or {}).get('config')
     if cfg:
-        bridged, skipped = bridge_admissions(path, ed, replaced, cfg, data_dir)
-        print(f'admissions bridged for {len(bridged)} locations ({cfg}); skipped: {skipped}')
+        info = {}
+        bridged, skipped = bridge_admissions(path, ed, replaced, cfg, data_dir, info=info)
+        print(f'admissions bridged for {len(bridged)} locations ({cfg}); skipped: {skipped}; '
+              f'decline weights: {info.get("decline")}')
 
 
 if __name__ == '__main__':

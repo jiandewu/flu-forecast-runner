@@ -10,6 +10,8 @@ data/flusight/tasks.json) plus README requirements the hub's own checks do not e
     - values finite and within [minimum, maximum]; admission counts are integers
     - quantiles non-decreasing
     - plausibility: admissions <= 0.1% of population (hub.MAX_HOSP_SHARE_OF_POP), ED proportion <= 0.25
+A note (not an error) lists the locations with data in the last RECENT_WEEKS weeks that have no forecast
+for a target (missing_locations, also used by automation/check_resp_submission.py).
 
     python -m automation.check_submission <file> [--no-window]
 """
@@ -29,6 +31,28 @@ from dmaprime.hubs import flusight as hub
 COLUMNS = ['reference_date', 'target', 'horizon', 'target_end_date', 'location',
            'output_type', 'output_type_id', 'value']
 TASKS_CACHE = os.path.join(hub.DATA_DIR, 'tasks.json')
+RECENT_WEEKS = 10   # a location with data in these weeks before the reference date is expected in the file
+
+
+def missing_locations(df, targets, data_dir, ref):
+    """Notes on locations with data in the RECENT_WEEKS weeks before ref (target files in data_dir:
+    date, location, value) that have no forecast for that target in the submission frame df, with the
+    latest week of data of each. Targets whose file is not there are skipped."""
+    notes = []
+    end = pd.Timestamp(ref) - pd.Timedelta(weeks=1)
+    for target, spec in targets.items():
+        path = os.path.join(data_dir, spec['file'])
+        if not os.path.exists(path):
+            continue
+        data = pd.read_csv(path, dtype={'location': str}, parse_dates=['date']).dropna(subset=['value'])
+        data = data[data['date'] <= end]
+        latest = data.groupby('location')['date'].max()
+        recent = latest[latest > end - pd.Timedelta(weeks=RECENT_WEEKS)]
+        missing = sorted(set(recent.index) - set(df.loc[df['target'] == target, 'location']))
+        if missing:
+            notes.append(f'WARNING: {target}: no forecast for {len(missing)} locations with recent data: '
+                         + ', '.join(f'{loc} (data through {recent[loc]:%Y-%m-%d})' for loc in missing))
+    return notes
 
 
 @functools.lru_cache(maxsize=1)
@@ -157,6 +181,7 @@ def check(path, window=True, today=None):
 
         notes.append(f'{target}: {rows["location"].nunique()} locations, horizons '
                      f'{sorted(int(h) for h in rows["horizon"].unique())}, {len(rows)} rows')
+    notes += missing_locations(df, hub.TARGETS, hub.DATA_DIR, ref)
     return errors, notes
 
 

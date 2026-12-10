@@ -10,7 +10,11 @@ Only locations whose ED rows were replaced from that file are bridged; the other
 week without the file, keep the model's admissions forecast unchanged.
 
 Config (config/flusight/pooled_hyb.json, optional):
-    "ed_bridge": {"weight": [w0, w1, w2, w3], "weeks": 2, "method": "quantile"}
+    "ed_bridge": {"weight": [w0, w1, w2, w3], "weeks": 2, "method": "quantile",
+                  "decline": {"locations": ["US"], "growth": -0.05, "weight": [w0, w1, w2, w3]}}
+"decline" (optional): for the listed locations whose admissions fell over the last 3 weeks faster than
+"growth" (trailing growth = (z[t] - z[t-3]) / 3, z = log1p(value * scale), data through the forecast's
+last week), the bridge gets the "decline" weights instead; absent: the same weight everywhere.
 """
 import numpy as np
 
@@ -26,6 +30,31 @@ def check_config(cfg, horizons):
     if int(cfg.get('weeks', 2)) < 1:
         raise ValueError('ed_bridge weeks must be >= 1')
     return w, int(cfg.get('weeks', 2)), cfg.get('method', 'quantile')
+
+
+def check_decline(cfg, horizons):
+    """(locations, growth threshold, weights) of the config's "decline", or None."""
+    d = cfg.get('decline')
+    if not d:
+        return None
+    w = np.asarray(d['weight'], dtype=float)
+    if w.shape != (horizons,) or (w < 0).any() or (w > 1).any():
+        raise ValueError(f'ed_bridge decline weight needs {horizons} values in [0, 1], got {d["weight"]}')
+    locations = d['locations']
+    if not isinstance(locations, list) or not locations:
+        raise ValueError('ed_bridge decline locations must be a non-empty list')
+    growth = float(d['growth'])
+    if growth >= 0:
+        raise ValueError('ed_bridge decline growth must be negative')
+    return [str(x) for x in locations], growth, w
+
+
+def trailing_growth(z, last):
+    """(z[last] - z[last - 3 weeks]) / 3 per location from a date x location frame of z (NaN when a week is missing)."""
+    weeks = [last - np.timedelta64(7 * k, 'D') for k in (0, 3)]
+    if any(w not in z.index for w in weeks):
+        return z.iloc[0] * np.nan
+    return (z.loc[weeks[0]] - z.loc[weeks[1]]) / 3
 
 
 def ratio(hosp, ed, weeks):
